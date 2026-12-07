@@ -1,0 +1,5 @@
+/workspaces/ATM_Desktop_App/build/CMakeFiles/ATM_Desktop_App.dir
+/workspaces/ATM_Desktop_App/build/CMakeFiles/edit_cache.dir
+/workspaces/ATM_Desktop_App/build/CMakeFiles/rebuild_cache.dir
+/workspaces/ATM_Desktop_App/build/CMakeFiles/ATM_Desktop_App_autogen_timestamp_deps.dir
+/workspaces/ATM_Desktop_App/build/CMakeFiles/ATM_Desktop_App_autogen.dir

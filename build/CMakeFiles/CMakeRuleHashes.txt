@@ -1,0 +1,4 @@
+# Hashes of file build rules.
+4f90e87b5844b4afdad8938320c99192 ATM_Desktop_App_autogen/timestamp
+50e00fbf9343d33d2ff50821d9438f3a CMakeFiles/ATM_Desktop_App_autogen
+50e00fbf9343d33d2ff50821d9438f3a CMakeFiles/ATM_Desktop_App_autogen_timestamp_deps
