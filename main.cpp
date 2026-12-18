@@ -3,49 +3,49 @@
 #include "UI/CreateAccountScreen.h"
 #include "UI/LoginScreen.h"
 #include "UI/Dashboard.h"
-using namespace std;
+#include "Services/ApiService.h"
 
 int main(int argc, char* argv[]) {
     QApplication app(argc, argv);
 
-    // Screens
+    ApiService api;
     MainMenu menu;
-    CreateAccountScreen createScreen;
-    LoginScreen loginScreen;
+    CreateAccountScreen createScreen(&api);
+    LoginScreen loginScreen(&api);
+    Dashboard* dashboard = nullptr;
 
-    // Navigation: Main -> Create Account
     QObject::connect(&menu, &MainMenu::goToCreateAccount, [&]() {
         menu.hide();
         createScreen.show();
     });
 
-    // Navigation: Create Account -> Back
     QObject::connect(&createScreen, &CreateAccountScreen::goBack, [&]() {
         createScreen.hide();
         menu.show();
     });
 
-    // Navigation: Main -> Login
     QObject::connect(&menu, &MainMenu::goToLogin, [&]() {
         menu.hide();
         loginScreen.show();
     });
 
-    // Navigation: Login -> Back
     QObject::connect(&loginScreen, &LoginScreen::goBack, [&]() {
         loginScreen.hide();
         menu.show();
     });
 
-    // Navigation: Login -> Dashboard (passes User object)
-    QObject::connect(&loginScreen, &LoginScreen::loginSuccess, [&](User* user) {
+    QObject::connect(&loginScreen, &LoginScreen::loginSuccess,
+                     [&](const QString& cardNumber, const QString& name) {
         loginScreen.hide();
-        Dashboard dash(user);
-        QObject::connect(&dash, &Dashboard::logout, [&]() {
-            dash.close();
+        dashboard = new Dashboard(cardNumber, name, &api);
+        QObject::connect(dashboard, &Dashboard::logout, [&]() {
+            api.logout();
+            dashboard->close();
+            dashboard->deleteLater();
+            dashboard = nullptr;
             menu.show();
         });
-        dash.show();
+        dashboard->show();
     });
 
     menu.show();

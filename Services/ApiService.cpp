@@ -1,104 +1,167 @@
 #include "ApiService.h"
-#include <QNetworkRequest>
+
+#include <QCoreApplication>
 #include <QJsonDocument>
-using namespace std;
+#include <QJsonParseError>
+#include <QNetworkReply>
+#include <QNetworkRequest>
+#include <QSettings>
+#include <QUrl>
+#include <QUrlQuery>
 
-ApiService::ApiService(QObject* parent) : QObject(parent) {
-    network = new QNetworkAccessManager(this);
-    baseUrl = "http://localhost:5000/api"; // Your C# API port from launchSettings.json
+namespace {
+QString responseMessage(const QJsonObject& data, const QString& fallback) {
+    const QString message = data.value("message").toString();
+    if (!message.isEmpty()) return message;
+
+    const QString detail = data.value("detail").toString();
+    if (!detail.isEmpty()) return detail;
+
+    const QString title = data.value("title").toString();
+    return title.isEmpty() ? fallback : title;
+}
 }
 
-void ApiService::login(string card, string pin) {
-    QJsonObject body;
-    body["cardNumber"] = QString::fromStdString(card);
-    body["pin"] = QString::fromStdString(pin);
+ApiService::ApiService(QObject* parent)
+    : QObject(parent), network(new QNetworkAccessManager(this)), nextRequestId(1), loginRequestId(0) {
+    QSettings settings(QCoreApplication::applicationDirPath() + "/atm.ini", QSettings::IniFormat);
+    baseUrl = qEnvironmentVariable(
+        "ATM_API_BASE_URL", settings.value("api/baseUrl", "http://localhost:5000/api").toString()).trimmed();
+    while (baseUrl.endsWith('/')) baseUrl.chop(1);
+}
 
-    QNetworkRequest req(QUrl(baseUrl + "/atm/login"));
-    req.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
+void ApiService::logout() {
+    accessToken.clear();
+}
 
-    QNetworkReply* reply = network->post(req, QJsonDocument(body).toJson());
+quint64 ApiService::sendRequest(const QNetworkRequest& request, const QByteArray& body, bool isGet) {
+    const quint64 requestId = nextRequestId++;
+    QNetworkReply* reply = isGet ? network->get(request) : network->post(request, body);
 
-    connect(reply, &QNetworkReply::finished, this, [this, reply]() {
-        QJsonDocument doc = QJsonDocument::fromJson(reply->readAll());
-        QJsonObject obj = doc.object();
-        bool ok = obj["success"].toBool();
-        emit loginResult(ok, obj["message"].toString(), obj);
+    connect(reply, &QNetworkReply::finished, this, [this, reply, requestId]() {
+        const QByteArray responseBody = reply->readAll();
+        QJsonParseError parseError;
+        const QJsonDocument document = QJsonDocument::fromJson(responseBody, &parseError);
+        const QJsonObject data = document.isObject() ? document.object() : QJsonObject();
+
+        QString message;
+        bool success = false;
+        if (reply->error() != QNetworkReply::NoError) {
+            message = responseMessage(data, reply->errorString());
+        } else if (parseError.error != QJsonParseError::NoError || !document.isObject()) {
+            message = "The API returned an invalid JSON object.";
+        } else if (!data.value("success").isBool()) {
+            message = responseMessage(data, "The API response must include a boolean 'success' field.");
+        } else {
+            success = data.value("success").toBool();
+            message = responseMessage(data, success ? "Request completed." : "The API request failed.");
+        }
+
+        if (requestId == loginRequestId) {
+            loginRequestId = 0;
+            const QString token = data.value("accessToken").toString();
+            if (success && token.isEmpty()) {
+                success = false;
+                message = "The login response must include an 'accessToken'.";
+            } else if (success) {
+                accessToken = token;
+            }
+        }
+
+        emit requestFinished(requestId, success, message, data);
         reply->deleteLater();
+    });
+
+    return requestId;
+}
+
+quint64 ApiService::get(const QString& path) {
+    QNetworkRequest request(QUrl(baseUrl + path));
+    request.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
+    if (!accessToken.isEmpty()) {
+        request.setRawHeader("Authorization", "Bearer " + accessToken.toUtf8());
+    }
+    return sendRequest(request, QByteArray(), true);
+}
+
+quint64 ApiService::post(const QString& path, const QJsonObject& body, bool authenticated) {
+    QNetworkRequest request(QUrl(baseUrl + path));
+    request.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
+    if (authenticated && !accessToken.isEmpty()) {
+        request.setRawHeader("Authorization", "Bearer " + accessToken.toUtf8());
+    }
+    return sendRequest(request, QJsonDocument(body).toJson(QJsonDocument::Compact), false);
+}
+
+quint64 ApiService::login(const QString& card, const QString& pin) {
+    accessToken.clear();
+    loginRequestId = post("/atm/login", {
+        {"cardNumber", card},
+        {"pin", pin}
+    }, false);
+    return loginRequestId;
+}
+
+quint64 ApiService::createAccount(
+    const QString& name, const QString& email, const QString& pin, double initialDeposit) {
+    return post("/atm/register", {
+        {"name", name},
+        {"email", email},
+        {"pin", pin},
+        {"initialDeposit", initialDeposit}
+    }, false);
+}
+
+quint64 ApiService::getBalance(const QString& card) {
+    QUrl url(baseUrl + "/atm/balance");
+    QUrlQuery query;
+    query.addQueryItem("card", card);
+    url.setQuery(query);
+
+    QNetworkRequest request(url);
+    request.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
+    return sendRequest(request, QByteArray(), true);
+}
+
+quint64 ApiService::withdraw(const QString& card, double amount) {
+    return post("/atm/withdraw", {
+        {"cardNumber", card},
+        {"amount", amount}
     });
 }
 
-void ApiService::createAccount(string name, string email, string pin, double deposit) {
-    QJsonObject body;
-    body["name"] = QString::fromStdString(name);
-    body["email"] = QString::fromStdString(email);
-    body["pin"] = QString::fromStdString(pin);
-    body["initialDeposit"] = deposit;
-
-    QNetworkRequest req(QUrl(baseUrl + "/atm/register"));
-    req.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
-    QNetworkReply* reply = network->post(req, QJsonDocument(body).toJson());
-
-    connect(reply, &QNetworkReply::finished, this, [this, reply]() {
-        QJsonDocument doc = QJsonDocument::fromJson(reply->readAll());
-        emit operationResult(doc.object()["success"].toBool(),
-                             doc.object()["message"].toString(), doc.object());
-        reply->deleteLater();
+quint64 ApiService::deposit(const QString& card, double amount) {
+    return post("/atm/deposit", {
+        {"cardNumber", card},
+        {"amount", amount}
     });
 }
 
-void ApiService::getBalance(string card) {
-    QNetworkRequest req(QUrl(baseUrl + "/atm/balance?card=" + QString::fromStdString(card)));
-    QNetworkReply* reply = network->get(req);
-    connect(reply, &QNetworkReply::finished, this, [this, reply]() {
-        QJsonDocument doc = QJsonDocument::fromJson(reply->readAll());
-        emit operationResult(true, "", doc.object());
-        reply->deleteLater();
+quint64 ApiService::transfer(
+    const QString& fromCard, const QString& toCard, double amount, const QString& pin) {
+    return post("/atm/transfer", {
+        {"fromCard", fromCard},
+        {"toCard", toCard},
+        {"amount", amount},
+        {"pin", pin}
     });
 }
 
-void ApiService::withdraw(string card, double amount) {
-    QJsonObject body;
-    body["cardNumber"] = QString::fromStdString(card);
-    body["amount"] = amount;
-    QNetworkRequest req(QUrl(baseUrl + "/atm/withdraw"));
-    req.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
-    QNetworkReply* reply = network->post(req, QJsonDocument(body).toJson());
-    connect(reply, &QNetworkReply::finished, this, [this, reply]() {
-        QJsonDocument doc = QJsonDocument::fromJson(reply->readAll());
-        emit operationResult(doc.object()["success"].toBool(),
-                             doc.object()["message"].toString(), doc.object());
-        reply->deleteLater();
+quint64 ApiService::changePin(const QString& card, const QString& oldPin, const QString& newPin) {
+    return post("/atm/change-pin", {
+        {"cardNumber", card},
+        {"oldPin", oldPin},
+        {"newPin", newPin}
     });
 }
 
-void ApiService::deposit(string card, double amount) {
-    QJsonObject body;
-    body["cardNumber"] = QString::fromStdString(card);
-    body["amount"] = amount;
-    QNetworkRequest req(QUrl(baseUrl + "/atm/deposit"));
-    req.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
-    QNetworkReply* reply = network->post(req, QJsonDocument(body).toJson());
-    connect(reply, &QNetworkReply::finished, this, [this, reply]() {
-        QJsonDocument doc = QJsonDocument::fromJson(reply->readAll());
-        emit operationResult(doc.object()["success"].toBool(),
-                             doc.object()["message"].toString(), doc.object());
-        reply->deleteLater();
-    });
-}
+quint64 ApiService::getStatement(const QString& card) {
+    QUrl url(baseUrl + "/atm/statement");
+    QUrlQuery query;
+    query.addQueryItem("card", card);
+    url.setQuery(query);
 
-void ApiService::transfer(string from, string to, double amount, string pin) {
-    QJsonObject body;
-    body["fromCard"] = QString::fromStdString(from);
-    body["toCard"] = QString::fromStdString(to);
-    body["amount"] = amount;
-    body["pin"] = QString::fromStdString(pin);
-    QNetworkRequest req(QUrl(baseUrl + "/atm/transfer"));
-    req.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
-    QNetworkReply* reply = network->post(req, QJsonDocument(body).toJson());
-    connect(reply, &QNetworkReply::finished, this, [this, reply]() {
-        QJsonDocument doc = QJsonDocument::fromJson(reply->readAll());
-        emit operationResult(doc.object()["success"].toBool(),
-                             doc.object()["message"].toString(), doc.object());
-        reply->deleteLater();
-    });
+    QNetworkRequest request(url);
+    request.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
+    return sendRequest(request, QByteArray(), true);
 }

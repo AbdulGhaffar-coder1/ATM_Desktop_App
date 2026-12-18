@@ -1,5 +1,6 @@
 #include "Dashboard.h"
-#include "../Services/DataManager.h"
+#include "../Services/ApiService.h"
+
 #include <QVBoxLayout>
 #include <QHBoxLayout>
 #include <QLabel>
@@ -7,26 +8,28 @@
 #include <QWidget>
 #include <QMessageBox>
 #include <QInputDialog>
-#include <QDateTime>
-#include <sstream>
-using namespace std;
+#include <QLineEdit>
+#include <QJsonArray>
+#include <QJsonValue>
+#include <QRegularExpression>
 
-Dashboard::Dashboard(User* user, QWidget* parent) : QMainWindow(parent), currentUser(user) {
+Dashboard::Dashboard(const QString& cardNumber, const QString& name, ApiService* apiService,
+                     QWidget* parent)
+    : QMainWindow(parent), api(apiService), currentCard(cardNumber) {
     setWindowTitle("ATM Dashboard");
     resize(500, 420);
 
     QWidget* central = new QWidget(this);
     QVBoxLayout* mainLayout = new QVBoxLayout(central);
 
-    lblName = new QLabel("Customer: " + QString::fromStdString(currentUser->getName()), central);
-    lblBalance = new QLabel("", central);
+    QLabel* lblName = new QLabel("Customer: " + name, central);
+    lblBalance = new QLabel("Current Balance: loading...", central);
     lblBalance->setStyleSheet("font-size: 20px; font-weight: bold; color: green;");
 
     mainLayout->addWidget(lblName);
     mainLayout->addWidget(lblBalance);
     mainLayout->addSpacing(10);
 
-    // Row 1
     QHBoxLayout* row1 = new QHBoxLayout();
     QPushButton* btnBalance = new QPushButton("Check Balance", central);
     QPushButton* btnWithdraw = new QPushButton("Withdraw", central);
@@ -35,7 +38,6 @@ Dashboard::Dashboard(User* user, QWidget* parent) : QMainWindow(parent), current
     row1->addWidget(btnWithdraw);
     row1->addWidget(btnDeposit);
 
-    // Row 2
     QHBoxLayout* row2 = new QHBoxLayout();
     QPushButton* btnTransfer = new QPushButton("Transfer", central);
     QPushButton* btnPin = new QPushButton("Change PIN", central);
@@ -61,78 +63,135 @@ Dashboard::Dashboard(User* user, QWidget* parent) : QMainWindow(parent), current
     connect(btnPin, &QPushButton::clicked, this, &Dashboard::onChangePin);
     connect(btnStmt, &QPushButton::clicked, this, &Dashboard::onStatement);
     connect(btnLogout, &QPushButton::clicked, this, &Dashboard::logout);
+    connect(api, &ApiService::requestFinished, this, &Dashboard::onRequestFinished);
 
     refreshBalance();
 }
 
+void Dashboard::trackRequest(quint64 requestId, const QString& action) {
+    pendingRequests.insert(requestId, action);
+}
+
 void Dashboard::refreshBalance() {
-    ostringstream oss;
-    oss << "Current Balance: PKR " << currentUser->getBalance();
-    lblBalance->setText(QString::fromStdString(oss.str()));
+    trackRequest(api->getBalance(currentCard), "balance");
 }
 
 void Dashboard::onWithdraw() {
-    bool ok;
-    double amount = QInputDialog::getDouble(this, "Withdraw", "Amount (PKR):", 1000, 0, 1000000, 2, &ok);
+    bool ok = false;
+    const double amount = QInputDialog::getDouble(
+        this, "Withdraw", "Amount (PKR):", 1000, 0.01, 1000000, 2, &ok);
     if (!ok) return;
 
-    if (DataManager::getInstance().withdraw(currentUser->getCardNumber(), amount)) {
-        QMessageBox::information(this, "Success", "Withdrawal successful!");
-        refreshBalance();
-    } else {
-        QMessageBox::critical(this, "Failed", "Invalid amount or insufficient balance!");
-    }
+    trackRequest(api->withdraw(currentCard, amount), "withdraw");
 }
 
 void Dashboard::onDeposit() {
-    bool ok;
-    double amount = QInputDialog::getDouble(this, "Deposit", "Amount (PKR):", 1000, 0.01, 1000000, 2, &ok);
+    bool ok = false;
+    const double amount = QInputDialog::getDouble(
+        this, "Deposit", "Amount (PKR):", 1000, 0.01, 1000000, 2, &ok);
     if (!ok) return;
 
-    if (DataManager::getInstance().deposit(currentUser->getCardNumber(), amount)) {
-        QMessageBox::information(this, "Success", "Deposit successful!");
-        refreshBalance();
-    }
+    trackRequest(api->deposit(currentCard, amount), "deposit");
 }
 
 void Dashboard::onTransfer() {
-    bool ok1, ok2, ok3;
-    string toCard = QInputDialog::getText(this, "Transfer", "To Card Number:", QLineEdit::Normal, "", &ok1).toStdString();
-    if (!ok1 || toCard.empty()) return;
-    double amount = QInputDialog::getDouble(this, "Transfer", "Amount (PKR):", 1000, 0.01, 1000000, 2, &ok2);
-    if (!ok2) return;
-    string pin = QInputDialog::getText(this, "Transfer", "Confirm PIN:", QLineEdit::Password, "", &ok3).toStdString();
-    if (!ok3) return;
+    bool cardOk = false;
+    const QString toCard = QInputDialog::getText(
+        this, "Transfer", "To Card Number:", QLineEdit::Normal, "", &cardOk).trimmed();
+    if (!cardOk || toCard.isEmpty()) return;
 
-    if (DataManager::getInstance().transfer(currentUser->getCardNumber(), toCard, amount, pin)) {
-        QMessageBox::information(this, "Success", "Transfer completed!");
-        refreshBalance();
-    } else {
-        QMessageBox::critical(this, "Failed", "Transfer failed! Check PIN, balance, or card number.");
-    }
+    bool amountOk = false;
+    const double amount = QInputDialog::getDouble(
+        this, "Transfer", "Amount (PKR):", 1000, 0.01, 1000000, 2, &amountOk);
+    if (!amountOk) return;
+
+    bool pinOk = false;
+    const QString pin = QInputDialog::getText(
+        this, "Transfer", "Confirm PIN:", QLineEdit::Password, "", &pinOk);
+    if (!pinOk) return;
+
+    trackRequest(api->transfer(currentCard, toCard, amount, pin), "transfer");
 }
 
 void Dashboard::onChangePin() {
-    bool ok1, ok2;
-    string oldPin = QInputDialog::getText(this, "Change PIN", "Old PIN:", QLineEdit::Password, "", &ok1).toStdString();
-    if (!ok1) return;
-    string newPin = QInputDialog::getText(this, "Change PIN", "New 4-digit PIN:", QLineEdit::Password, "", &ok2).toStdString();
-    if (!ok2) return;
+    bool oldPinOk = false;
+    const QString oldPin = QInputDialog::getText(
+        this, "Change PIN", "Old PIN:", QLineEdit::Password, "", &oldPinOk);
+    if (!oldPinOk) return;
 
-    if (DataManager::getInstance().changePin(currentUser->getCardNumber(), oldPin, newPin)) {
-        QMessageBox::information(this, "Success", "PIN changed successfully!");
-    } else {
-        QMessageBox::critical(this, "Failed", "Old PIN incorrect or new PIN invalid!");
+    bool newPinOk = false;
+    const QString newPin = QInputDialog::getText(
+        this, "Change PIN", "New 4-digit PIN:", QLineEdit::Password, "", &newPinOk);
+    if (!newPinOk) return;
+
+    if (!QRegularExpression("^[0-9]{4}$").match(newPin).hasMatch()) {
+        QMessageBox::warning(this, "Invalid PIN", "The new PIN must contain exactly 4 digits.");
+        return;
     }
+
+    trackRequest(api->changePin(currentCard, oldPin, newPin), "changePin");
 }
 
 void Dashboard::onStatement() {
-    vector<Transaction> txs = DataManager::getInstance().getStatement(currentUser->getCardNumber());
-    string msg = "=== Mini Statement ===\n\n";
-    int count = 0;
-    for (auto it = txs.rbegin(); it != txs.rend() && count < 5; ++it, count++) {
-        msg += it->toString() + "\n";
+    trackRequest(api->getStatement(currentCard), "statement");
+}
+
+void Dashboard::onRequestFinished(
+    quint64 requestId, bool success, const QString& message, const QJsonObject& data) {
+    const auto request = pendingRequests.find(requestId);
+    if (request == pendingRequests.end()) return;
+
+    const QString action = request.value();
+    pendingRequests.erase(request);
+
+    if (!success) {
+        QMessageBox::critical(this, "Request Failed", message);
+        return;
     }
-    if (txs.empty()) msg += "No transactions yet.";
-    QMessageBox::information(this, "Statement", QString::fromStdString(msg));
+
+    if (action == "balance") {
+        const QJsonValue balanceValue = data.value("balance");
+        if (!balanceValue.isDouble()) {
+            QMessageBox::critical(this, "Invalid API Response",
+                "The balance response must include a numeric 'balance' field.");
+            return;
+        }
+        lblBalance->setText("Current Balance: PKR " + QString::number(balanceValue.toDouble(), 'f', 2));
+        return;
+    }
+
+    if (action == "statement") {
+        const QJsonValue transactionsValue = data.value("transactions");
+        if (!transactionsValue.isArray()) {
+            QMessageBox::critical(this, "Invalid API Response",
+                "The statement response must include a 'transactions' array.");
+            return;
+        }
+
+        const QJsonArray transactions = transactionsValue.toArray();
+        QString statement = "=== Mini Statement ===\n\n";
+        int shown = 0;
+        for (qsizetype index = transactions.size() - 1; index >= 0 && shown < 5; --index, ++shown) {
+            const QJsonObject transaction = transactions.at(index).toObject();
+            statement += transaction.value("type").toString() + " | PKR "
+                + QString::number(transaction.value("amount").toDouble(), 'f', 2) + " | "
+                + transaction.value("date").toString();
+            const QString note = transaction.value("note").toString();
+            if (!note.isEmpty()) statement += " | " + note;
+            statement += '\n';
+        }
+        if (transactions.isEmpty()) statement += "No transactions yet.";
+        QMessageBox::information(this, "Statement", statement);
+        return;
+    }
+
+    if (message.isEmpty()) {
+        QMessageBox::information(this, "Success", "Request completed successfully.");
+    } else {
+        QMessageBox::information(this, "Success", message);
+    }
+
+    if (action == "withdraw" || action == "deposit" || action == "transfer") {
+        refreshBalance();
+    }
 }
