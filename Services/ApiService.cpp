@@ -120,6 +120,9 @@ quint64 ApiService::getBalance(const QString& card) {
 
     QNetworkRequest request(url);
     request.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
+    if (!accessToken.isEmpty()) {
+        request.setRawHeader("Authorization", "Bearer " + accessToken.toUtf8());
+    }
     return sendRequest(request, QByteArray(), true);
 }
 
@@ -163,5 +166,8 @@ quint64 ApiService::getStatement(const QString& card) {
 
     QNetworkRequest request(url);
     request.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
+    if (!accessToken.isEmpty()) {
+        request.setRawHeader("Authorization", "Bearer " + accessToken.toUtf8());
+    }
     return sendRequest(request, QByteArray(), true);
 }
