@@ -42,10 +42,23 @@ jobs:
           Compress-Archive -Path package/* -DestinationPath ATM_Desktop_App-windows-x64.zip -Force
         shell: pwsh
 
-      - name: Upload downloadable app
+      - name: Create Windows installer
+        run: |
+          choco install innosetup --no-progress -y
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $compiler = Get-ChildItem "${env:ProgramFiles(x86)}\Inno Setup *\ISCC.exe" |
+            Select-Object -First 1 -ExpandProperty FullName
+          if (-not $compiler) { throw "Inno Setup compiler (ISCC.exe) was not found." }
+          & $compiler installer.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        shell: pwsh
+
+      - name: Upload downloadable app packages
         uses: actions/upload-artifact@v4
         with:
           name: ATM_Desktop_App-windows-x64
-          path: ATM_Desktop_App-windows-x64.zip
+          path: |
+            ATM_Desktop_App-windows-x64.zip
+            installer-output/ATM_Desktop_App-Setup-x64.exe
           if-no-files-found: error
           retention-days: 30
