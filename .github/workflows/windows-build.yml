@@ -1,0 +1,51 @@
+name: Windows desktop build
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2022
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Install Qt
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.8.3'
+          host: windows
+          target: desktop
+          arch: win64_msvc2022_64
+          cache: true
+
+      - name: Configure
+        run: cmake -S . -B build-windows -A x64 -DCMAKE_PREFIX_PATH="$env:QT_ROOT_DIR"
+        shell: pwsh
+
+      - name: Build
+        run: cmake --build build-windows --config Release --parallel
+        shell: pwsh
+
+      - name: Package application
+        run: |
+          New-Item -ItemType Directory -Force package | Out-Null
+          $executable = (Resolve-Path 'build-windows/Release/ATM_Desktop_App.exe').Path
+          windeployqt --release --compiler-runtime --no-translations --dir package $executable
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item $executable package/
+          Copy-Item build-windows/atm.ini package/
+          Compress-Archive -Path package/* -DestinationPath ATM_Desktop_App-windows-x64.zip -Force
+        shell: pwsh
+
+      - name: Upload downloadable app
+        uses: actions/upload-artifact@v4
+        with:
+          name: ATM_Desktop_App-windows-x64
+          path: ATM_Desktop_App-windows-x64.zip
+          if-no-files-found: error
+          retention-days: 30

@@ -7,6 +7,8 @@ set(CMAKE_AUTOMOC ON)   # REQUIRED for Qt signals/slots (Q_OBJECT)
 
 find_package(Qt6 REQUIRED COMPONENTS Widgets Network)
 
+configure_file(atm.ini.example atm.ini COPYONLY)
+
 add_executable(ATM_Desktop_App
     main.cpp
     Models/Transaction.h Models/Transaction.cpp

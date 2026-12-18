@@ -1,5 +1,5 @@
 #include "LoginScreen.h"
-#include "../Services/DataManager.h"
+#include "../Services/ApiService.h"
 #include <QVBoxLayout>
 #include <QFormLayout>
 #include <QLabel>
@@ -7,9 +7,9 @@
 #include <QPushButton>
 #include <QWidget>
 #include <QMessageBox>
-using namespace std;
 
-LoginScreen::LoginScreen(QWidget* parent) : QMainWindow(parent) {
+LoginScreen::LoginScreen(ApiService* apiService, QWidget* parent)
+    : QMainWindow(parent), api(apiService) {
     setWindowTitle("ATM Login");
     resize(400, 250);
 
@@ -24,8 +24,8 @@ LoginScreen::LoginScreen(QWidget* parent) : QMainWindow(parent) {
     form->addRow("Card Number:", txtCard);
     form->addRow("PIN:", txtPin);
 
-    QPushButton* btnLogin = new QPushButton("Login", central);
-    QPushButton* btnBack = new QPushButton("Back to Menu", central);
+    btnLogin = new QPushButton("Login", central);
+    btnBack = new QPushButton("Back to Menu", central);
 
     mainLayout->addSpacing(15);
     mainLayout->addLayout(form);
@@ -36,17 +36,45 @@ LoginScreen::LoginScreen(QWidget* parent) : QMainWindow(parent) {
 
     connect(btnLogin, &QPushButton::clicked, this, &LoginScreen::onLogin);
     connect(btnBack, &QPushButton::clicked, this, &LoginScreen::goBack);
+    connect(api, &ApiService::requestFinished, this, &LoginScreen::onRequestFinished);
 }
 
 void LoginScreen::onLogin() {
-    string card = txtCard->text().toStdString();
-    string pin = txtPin->text().toStdString();
+    if (pendingRequestId != 0) return;
 
-    User* u = DataManager::getInstance().authenticate(card, pin);
-    if (u) {
-        txtCard->clear(); txtPin->clear();
-        emit loginSuccess(u);
-    } else {
-        QMessageBox::critical(this, "Login Failed", "Invalid card number or PIN!");
+    const QString card = txtCard->text().trimmed();
+    const QString pin = txtPin->text();
+    if (card.isEmpty() || pin.isEmpty()) {
+        QMessageBox::warning(this, "Invalid Input", "Enter your card number and PIN.");
+        return;
     }
+
+    btnLogin->setEnabled(false);
+    btnBack->setEnabled(false);
+    pendingRequestId = api->login(card, pin);
+}
+
+void LoginScreen::onRequestFinished(
+    quint64 requestId, bool success, const QString& message, const QJsonObject& data) {
+    if (requestId != pendingRequestId) return;
+
+    pendingRequestId = 0;
+    btnLogin->setEnabled(true);
+    btnBack->setEnabled(true);
+    if (!success) {
+        QMessageBox::critical(this, "Login Failed", message);
+        return;
+    }
+
+    const QString cardNumber = data.value("cardNumber").toString();
+    const QString name = data.value("name").toString();
+    if (cardNumber.isEmpty() || name.isEmpty()) {
+        QMessageBox::critical(this, "Invalid API Response",
+            "The login response must include 'cardNumber' and 'name'.");
+        return;
+    }
+
+    txtCard->clear();
+    txtPin->clear();
+    emit loginSuccess(cardNumber, name);
 }

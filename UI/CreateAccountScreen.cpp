@@ -1,5 +1,5 @@
 #include "CreateAccountScreen.h"
-#include "../Services/DataManager.h"
+#include "../Services/ApiService.h"
 #include <QVBoxLayout>
 #include <QFormLayout>
 #include <QLabel>
@@ -8,9 +8,9 @@
 #include <QWidget>
 #include <QMessageBox>
 #include <QRegularExpressionValidator>
-using namespace std;
 
-CreateAccountScreen::CreateAccountScreen(QWidget* parent) : QMainWindow(parent) {
+CreateAccountScreen::CreateAccountScreen(ApiService* apiService, QWidget* parent)
+    : QMainWindow(parent), api(apiService) {
     setWindowTitle("Create Account");
     resize(400, 320);
 
@@ -30,8 +30,8 @@ CreateAccountScreen::CreateAccountScreen(QWidget* parent) : QMainWindow(parent) 
     form->addRow("Set 4-digit PIN:", txtPin);
     form->addRow("Initial Deposit (PKR):", txtDeposit);
 
-    QPushButton* btnRegister = new QPushButton("Register", central);
-    QPushButton* btnBack = new QPushButton("Back to Menu", central);
+    btnRegister = new QPushButton("Register", central);
+    btnBack = new QPushButton("Back to Menu", central);
 
     mainLayout->addSpacing(15);
     mainLayout->addLayout(form);
@@ -42,26 +42,52 @@ CreateAccountScreen::CreateAccountScreen(QWidget* parent) : QMainWindow(parent) 
 
     connect(btnRegister, &QPushButton::clicked, this, &CreateAccountScreen::onRegister);
     connect(btnBack, &QPushButton::clicked, this, &CreateAccountScreen::goBack);
+    connect(api, &ApiService::requestFinished, this, &CreateAccountScreen::onRequestFinished);
 }
 
 void CreateAccountScreen::onRegister() {
-    string name = txtName->text().toStdString();
-    string email = txtEmail->text().toStdString();
-    string pin = txtPin->text().toStdString();
-    double deposit = txtDeposit->text().toDouble();
+    if (pendingRequestId != 0) return;
 
-    if (name.empty() || email.empty() || pin.length() != 4 || deposit <= 0) {
+    bool depositIsNumber = false;
+    const double initialDeposit = txtDeposit->text().toDouble(&depositIsNumber);
+    const QString pin = txtPin->text();
+    if (txtName->text().trimmed().isEmpty() || txtEmail->text().trimmed().isEmpty()
+        || pin.size() != 4 || !depositIsNumber || initialDeposit <= 0) {
         QMessageBox::warning(this, "Invalid Input",
             "Please fill all fields correctly. PIN must be 4 digits and deposit > 0.");
         return;
     }
 
-    User* u = DataManager::getInstance().createAccount(name, email, pin, deposit);
+    btnRegister->setEnabled(false);
+    btnBack->setEnabled(false);
+    pendingRequestId = api->createAccount(
+        txtName->text().trimmed(), txtEmail->text().trimmed(), pin, initialDeposit);
+}
+
+void CreateAccountScreen::onRequestFinished(
+    quint64 requestId, bool success, const QString& message, const QJsonObject& data) {
+    if (requestId != pendingRequestId) return;
+
+    pendingRequestId = 0;
+    btnRegister->setEnabled(true);
+    btnBack->setEnabled(true);
+    if (!success) {
+        QMessageBox::critical(this, "Account Creation Failed", message);
+        return;
+    }
+
+    const QString cardNumber = data.value("cardNumber").toString();
+    if (cardNumber.isEmpty()) {
+        QMessageBox::critical(this, "Invalid API Response",
+            "The account was created, but the API response did not include 'cardNumber'.");
+        return;
+    }
 
     QMessageBox::information(this, "Account Created",
-        "Your ATM Card Number is:\n\n" + QString::fromStdString(u->getCardNumber()) +
-        "\n\nPlease save it carefully!");
-
-    txtName->clear(); txtEmail->clear(); txtPin->clear(); txtDeposit->clear();
+        "Your ATM Card Number is:\n\n" + cardNumber + "\n\nPlease save it carefully!");
+    txtName->clear();
+    txtEmail->clear();
+    txtPin->clear();
+    txtDeposit->clear();
     emit goBack();
 }
